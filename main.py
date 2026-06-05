@@ -1,14 +1,18 @@
 import asyncio
 import os
 
+from aiohttp import web
 from aiogram import Bot, Dispatcher
 from aiogram.filters import CommandStart, Command
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import Message, ReplyKeyboardMarkup, KeyboardButton
 from dotenv import load_dotenv
 
 load_dotenv()
 
 TOKEN = os.getenv("BOT_TOKEN")
+PORT = int(os.getenv("PORT", 8000))
 
 if not TOKEN:
     raise ValueError("BOT_TOKEN не найден")
@@ -18,9 +22,15 @@ dp = Dispatcher()
 
 sessions = {}
 
+
+class AddMemberState(StatesGroup):
+    waiting_for_name = State()
+
+
 main_keyboard = ReplyKeyboardMarkup(
     keyboard=[
         [KeyboardButton(text="➕ Новая делёжка")],
+        [KeyboardButton(text="👤 Добавить участника")],
         [
             KeyboardButton(text="👥 Участники"),
             KeyboardButton(text="📋 Расходы")
@@ -33,6 +43,23 @@ main_keyboard = ReplyKeyboardMarkup(
     ],
     resize_keyboard=True
 )
+
+
+async def health_check(request):
+    return web.Response(text="Складчина бот работает")
+
+
+async def start_web_server():
+    app = web.Application()
+    app.router.add_get("/", health_check)
+
+    runner = web.AppRunner(app)
+    await runner.setup()
+
+    site = web.TCPSite(runner, "0.0.0.0", PORT)
+    await site.start()
+
+    print(f"Web-сервер запущен на порту {PORT}")
 
 
 @dp.message(CommandStart())
@@ -50,10 +77,7 @@ async def create_split(message: Message):
     title = message.text.replace("/new", "").strip()
 
     if not title:
-        await message.answer(
-            "Пример:\n"
-            "/new Поездка"
-        )
+        await message.answer("Пример:\n/new Поездка")
         return
 
     sessions[message.from_user.id] = {
@@ -62,9 +86,7 @@ async def create_split(message: Message):
         "expenses": []
     }
 
-    await message.answer(
-        f"✅ Делёжка «{title}» создана."
-    )
+    await message.answer(f"✅ Делёжка «{title}» создана.")
 
 
 @dp.message(Command("reset"))
@@ -95,23 +117,16 @@ async def add_member(message: Message):
     member_name = message.text.replace("/add_member", "").strip()
 
     if not member_name:
-        await message.answer(
-            "Пример:\n"
-            "/add_member Аня"
-        )
+        await message.answer("Пример:\n/add_member Аня")
         return
 
     if member_name in sessions[user_id]["members"]:
-        await message.answer(
-            f"⚠️ {member_name} уже есть."
-        )
+        await message.answer(f"⚠️ {member_name} уже есть.")
         return
 
     sessions[user_id]["members"].append(member_name)
 
-    await message.answer(
-        f"✅ Участник {member_name} добавлен."
-    )
+    await message.answer(f"✅ Участник {member_name} добавлен.")
 
 
 @dp.message(Command("members"))
@@ -141,18 +156,13 @@ async def add_expense(message: Message):
     user_id = message.from_user.id
 
     if user_id not in sessions:
-        await message.answer(
-            "Сначала создай делёжку."
-        )
+        await message.answer("Сначала создай делёжку.")
         return
 
     parts = message.text.split(maxsplit=3)
 
     if len(parts) < 4:
-        await message.answer(
-            "Формат:\n"
-            "/add_expense Аня 2400 Отель"
-        )
+        await message.answer("Формат:\n/add_expense Аня 2400 Отель")
         return
 
     payer = parts[1]
@@ -160,17 +170,13 @@ async def add_expense(message: Message):
     try:
         amount = float(parts[2])
     except ValueError:
-        await message.answer(
-            "Сумма должна быть числом."
-        )
+        await message.answer("Сумма должна быть числом.")
         return
 
     description = parts[3]
 
     if payer not in sessions[user_id]["members"]:
-        await message.answer(
-            f"Участник {payer} не найден."
-        )
+        await message.answer(f"Участник {payer} не найден.")
         return
 
     sessions[user_id]["expenses"].append({
@@ -191,17 +197,13 @@ async def show_expenses(message: Message):
     user_id = message.from_user.id
 
     if user_id not in sessions:
-        await message.answer(
-            "Нет активной делёжки."
-        )
+        await message.answer("Нет активной делёжки.")
         return
 
     expenses = sessions[user_id]["expenses"]
 
     if not expenses:
-        await message.answer(
-            "Расходов пока нет."
-        )
+        await message.answer("Расходов пока нет.")
         return
 
     text = "📋 Расходы:\n\n"
@@ -243,10 +245,7 @@ async def summary(message: Message):
     total = sum(expense["amount"] for expense in expenses)
     share = total / len(members)
 
-    paid = {}
-
-    for member in members:
-        paid[member] = 0
+    paid = {member: 0 for member in members}
 
     for expense in expenses:
         paid[expense["payer"]] += expense["amount"]
@@ -261,15 +260,9 @@ async def summary(message: Message):
 
     for member, balance in balances.items():
         if balance < 0:
-            debtors.append({
-                "name": member,
-                "amount": abs(balance)
-            })
+            debtors.append({"name": member, "amount": abs(balance)})
         elif balance > 0:
-            creditors.append({
-                "name": member,
-                "amount": balance
-            })
+            creditors.append({"name": member, "amount": balance})
 
     transfers = []
 
@@ -317,6 +310,48 @@ async def summary(message: Message):
     await message.answer(text)
 
 
+@dp.message(lambda message: message.text == "👤 Добавить участника")
+async def add_member_button(message: Message, state: FSMContext):
+    user_id = message.from_user.id
+
+    if user_id not in sessions:
+        await message.answer(
+            "Сначала создай делёжку:\n\n"
+            "/new Поездка"
+        )
+        return
+
+    await state.set_state(AddMemberState.waiting_for_name)
+
+    await message.answer(
+        "Введите имя участника.\n\n"
+        "Например:\n"
+        "Аня"
+    )
+
+
+@dp.message(AddMemberState.waiting_for_name)
+async def process_member_name(message: Message, state: FSMContext):
+    user_id = message.from_user.id
+    member_name = message.text.strip()
+
+    if user_id not in sessions:
+        await state.clear()
+        await message.answer("Нет активной делёжки.")
+        return
+
+    if member_name in sessions[user_id]["members"]:
+        await state.clear()
+        await message.answer(f"⚠️ {member_name} уже есть.")
+        return
+
+    sessions[user_id]["members"].append(member_name)
+
+    await state.clear()
+
+    await message.answer(f"✅ Участник {member_name} добавлен.")
+
+
 @dp.message(lambda message: message.text == "👥 Участники")
 async def members_button(message: Message):
     await show_members(message)
@@ -354,7 +389,13 @@ async def reset_button(message: Message):
 
 
 async def main():
-    print("Бот запущен...")
+    print("Бот запускается...")
+
+    await bot.delete_webhook(drop_pending_updates=True)
+
+    await start_web_server()
+
+    print("Telegram polling запущен...")
     await dp.start_polling(bot)
 
 
