@@ -26,7 +26,10 @@ main_keyboard = ReplyKeyboardMarkup(
             KeyboardButton(text="📋 Расходы")
         ],
         [KeyboardButton(text="➕ Расход")],
-        [KeyboardButton(text="📊 Итоги")]
+        [
+            KeyboardButton(text="📊 Итоги"),
+            KeyboardButton(text="🔄 Сбросить")
+        ]
     ],
     resize_keyboard=True
 )
@@ -61,6 +64,23 @@ async def create_split(message: Message):
 
     await message.answer(
         f"✅ Делёжка «{title}» создана."
+    )
+
+
+@dp.message(Command("reset"))
+async def reset_split(message: Message):
+    user_id = message.from_user.id
+
+    if user_id not in sessions:
+        await message.answer("У тебя пока нет активной делёжки.")
+        return
+
+    del sessions[user_id]
+
+    await message.answer(
+        "✅ Делёжка сброшена.\n\n"
+        "Создай новую:\n"
+        "/new Поездка"
     )
 
 
@@ -203,10 +223,98 @@ async def show_expenses(message: Message):
 
 @dp.message(Command("summary"))
 async def summary(message: Message):
-    await message.answer(
-        "📊 Итоги работают.\n"
-        "Следующим шагом вернём полный расчёт."
+    user_id = message.from_user.id
+
+    if user_id not in sessions:
+        await message.answer("Нет активной делёжки.")
+        return
+
+    members = sessions[user_id]["members"]
+    expenses = sessions[user_id]["expenses"]
+
+    if not members:
+        await message.answer("Нет участников.")
+        return
+
+    if not expenses:
+        await message.answer("Нет расходов.")
+        return
+
+    total = sum(expense["amount"] for expense in expenses)
+    share = total / len(members)
+
+    paid = {}
+
+    for member in members:
+        paid[member] = 0
+
+    for expense in expenses:
+        paid[expense["payer"]] += expense["amount"]
+
+    balances = {}
+
+    for member in members:
+        balances[member] = paid[member] - share
+
+    debtors = []
+    creditors = []
+
+    for member, balance in balances.items():
+        if balance < 0:
+            debtors.append({
+                "name": member,
+                "amount": abs(balance)
+            })
+        elif balance > 0:
+            creditors.append({
+                "name": member,
+                "amount": balance
+            })
+
+    transfers = []
+
+    i = 0
+    j = 0
+
+    while i < len(debtors) and j < len(creditors):
+        debt = debtors[i]
+        credit = creditors[j]
+
+        amount = min(debt["amount"], credit["amount"])
+
+        transfers.append(
+            f"{debt['name']} → {credit['name']}: {amount:.2f} ₽"
+        )
+
+        debt["amount"] -= amount
+        credit["amount"] -= amount
+
+        if debt["amount"] < 0.01:
+            i += 1
+
+        if credit["amount"] < 0.01:
+            j += 1
+
+    text = (
+        f"📊 Итоги\n\n"
+        f"💰 Общая сумма: {total:.2f} ₽\n"
+        f"👥 Участников: {len(members)}\n"
+        f"🧾 Доля каждого: {share:.2f} ₽\n\n"
+        f"Баланс:\n"
     )
+
+    for member in members:
+        text += f"{member}: {balances[member]:+.2f} ₽\n"
+
+    text += "\n💸 Кто кому должен:\n"
+
+    if transfers:
+        for transfer in transfers:
+            text += transfer + "\n"
+    else:
+        text += "Никто никому ничего не должен."
+
+    await message.answer(text)
 
 
 @dp.message(lambda message: message.text == "👥 Участники")
@@ -238,6 +346,11 @@ async def expense_button(message: Message):
         "Добавь расход:\n\n"
         "/add_expense Аня 2400 Отель"
     )
+
+
+@dp.message(lambda message: message.text == "🔄 Сбросить")
+async def reset_button(message: Message):
+    await reset_split(message)
 
 
 async def main():
